@@ -1,66 +1,61 @@
-# DATA CARD: Restock Radar (Shelf Watcher) Dataset
+# Data card: Restock Radar
 
-## 1. Dataset Overview
-- **Dataset Name:** Restock Radar Mini-Shelf Benchmark (M1)
-- **Version:** 1.0.0
-- **Release Date:** 2026-10-07
-- **Primary Domain:** Retail shelf object detection, gap recognition, and inventory tracking.
-- **Data Origin Types:** 
-  - `real_images`: Mini-shelf manual captures (phone camera, 8–10 items).
-  - `simulated`: Synthetically rendered shelf configurations with controlled lighting, depleting facings, and empty slots.
-  - `public_dataset`: Retail benchmarks reference (SKU-110K, Grocery Store Dataset) for cross-domain transfer.
+Last updated 2026-12-07. This page covers the data the models were trained on, the data bundled
+with the repository, and the data the running system stores.
 
----
+## Data-origin labels
 
-## 2. Class Ontology & Annotation Standard
+Every frame and snapshot is stored with one of three labels. The API and dashboard show the label
+next to the measurement.
 
-The ontology defines 12 discrete detection classes with `data/yolo/data.yaml` as the single source of truth.
+| Label | Meaning |
+|---|---|
+| `public_dataset` | Public benchmark data (the training sets below) |
+| `local_test` | Images processed in development or demos, including uploads and the bundled replay |
+| `real_store` | Footage from an actual deployment. None exists in this repository |
 
-| Class ID | Class Name | Description | Role |
-|---|---|---|---|
-| `0` | `gap` | Empty facing on shelf where an item should reside | Out-of-Stock / Planogram mismatch |
-| `1` | `milk_1l` | Dairy milk 1-liter bottle/carton | Target SKU (Habib Dairy) |
-| `2` | `yogurt_500g` | Packaged yogurt tub 500g | Target SKU (Habib Dairy) |
-| `3` | `apple_juice_1l` | Apple fruit juice box 1L | Target SKU (National Foods) |
-| `4` | `orange_juice_1l` | Orange fruit juice box 1L | Target SKU (National Foods) |
-| `5` | `white_bread_400g` | Sliced bread loaf 400g | Target SKU (National Foods) |
-| `6` | `corn_flakes_375g` | Cereal box 375g | Target SKU (National Foods) |
-| `7` | `cooking_oil_1l` | Cooking oil bottle 1L | Target SKU (National Foods) |
-| `8` | `basmati_rice_1kg` | Packaged Basmati rice pouch 1kg | Target SKU (National Foods) |
-| `9` | `tomato_ketchup_500g` | Squeeze bottle tomato ketchup 500g | Target SKU (National Foods) |
-| `10` | `black_tea_400g` | Loose black tea box 400g | Target SKU (National Foods) |
-| `11` | `person` | Human body / customer in aisle | Privacy blurring only |
+## Training data (not bundled)
 
-### Format: YOLOv8 Bounding Box
-Each annotation file contains one row per object:
-```text
-<class_id> <x_center> <y_center> <width> <height>
-```
-All bounding box coordinates are normalized in the range $[0.0, 1.0]$ relative to image dimensions.
+| Dataset | Used for | Notes |
+|---|---|---|
+| SKU-110K | Stage A detector | Dense retail shelf photos with one generic `object` class. It teaches where products are, not which product. |
+| Anilot/MIMEX | Stage B classifier | Packaged-product images in 28 classes, listed in `models/class_names.json`. The SKU catalogue seeded into the database is exactly these 28 classes. |
 
----
+The models were trained on Kaggle. The training notebooks and dataset splits are not part of this
+repository, and no training metrics are stored in `models/registry.json`.
 
-## 3. Data Split Strategy (Anti-Leakage)
-To prevent spatial and visual autocorrelation leakage:
-- **Partitioning Unit:** Split strictly by **Arrangement Session** (not random frame shuffling).
-  - **Train (Session 1):** 70% of frames (~210 images). Standard planogram layouts under daylight and bright warm indoor illumination.
-  - **Validation (Session 2):** 15% of frames (~45 images). Alternate SKU ordering and partial gap patterns under varied camera elevation.
-  - **Test (Session 3):** 15% of frames (~45 images). Completely separate arrangement session with edge cases (heavy gaps, misplaced items, lighting shifts).
+## Bundled data
 
----
+| Path | What it is | Origin |
+|---|---|---|
+| `trained/shelf_demo_annotated.jpg` | One 2448×3264 photo of a coffee and creamer aisle. **It already contains drawn detection boxes and labels**, and its products are mostly outside the 28 MIMEX classes. | `local_test` |
+| `data/replay/*.jpg` + `manifest.json` | 12 frames (960×1280) derived from the demo photo by `scripts/build_replay_sequence.py`: removals and a restock by inpainting detected product boxes, one dark frame, and mild sensor noise. The manifest lists every edit and the detector count measured on each frame. | `local_test` |
+| `data/raw/` (a few files) | Frames saved by earlier development runs | `local_test` |
 
-## 4. Visual & Environmental Conditions
-- **Resolution:** 960x960 (standard YOLO inference scale; tiling applied for panoramic shelves).
-- **Lighting Variants:** Daylight (5500K), Warm Fluorescent (3000K), and Dim Ambient (<40 lux flagged by quality gate).
-- **Occlusion & Depletion States:**
-  - Full capacity (100% fill rate).
-  - Partial depletion (50–80% fill rate).
-  - Critical stockout (<30% fill rate with prominent `gap` labels).
-  - Misplaced item state (SKU placed in incorrect planogram facing).
+Earlier versions bundled a 12-class synthetic mini-shelf dataset (`data/yolo`), a simulated
+demand history (`data/sim`) and flat synthetic replay renderings. Those belonged to the retired
+forecasting design and have been removed.
 
----
+## Runtime data
 
-## 5. Privacy, Ethics & Governance
-- **Zero Face Recognition:** Strictly no biometric identification.
-- **Privacy Filter (`privacy.py`):** Detections of class `11` (`person`) trigger automated Gaussian blurring across the entire bounding box before saving or displaying frames.
-- **Honesty in Reporting:** All reported evaluation metrics must be partitioned and explicitly tagged by data origin: `real_images`, `public_dataset`, or `simulated`.
+- **Frames:** each processed frame is written to `RAW_OUTPUT_DIR` with its SHA-256, size, quality
+  metrics, source and data origin. Annotated frames go to `ANNOTATED_OUTPUT_DIR`.
+- **Detections:** box, both confidences, predicted class, raw classifier class, top-3, UNKNOWN or
+  crop reason, and model versions.
+- **Snapshots:** visible counts, zone occupancy, thresholds, ROI bounds, latency, and the
+  comparability verdict against the previous snapshot.
+- **Events and alerts:** both link back to their snapshot and frame.
+- **Media access:** images are served only by record ID, to authenticated users of the same store,
+  and only from the configured data folders. No API response contains a filesystem path.
+- **Assistant SQL:** the text-to-SQL validator cannot select path or checksum columns.
+
+## Privacy
+
+Shelf cameras can capture shoppers and staff. The system does not detect or blur people, and it
+stores full frames. Before using real store footage:
+
+- point cameras at shelves, not aisles,
+- restrict who holds accounts,
+- set a retention period for `data/raw` and `data/annotated`.
+
+No automatic retention job exists yet.

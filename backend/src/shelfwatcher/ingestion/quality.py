@@ -1,7 +1,8 @@
 from dataclasses import dataclass
-from typing import Optional, Tuple
-import numpy as np
+from typing import Optional
+
 import cv2
+import numpy as np
 
 
 @dataclass

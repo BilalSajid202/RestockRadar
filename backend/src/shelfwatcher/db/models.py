@@ -1,10 +1,9 @@
 from datetime import datetime, timezone
-from sqlalchemy import (
-    Column, Integer, String, Float, Boolean, DateTime,
-    ForeignKey, Numeric, Text, JSON, PrimaryKeyConstraint
-)
+
+from sqlalchemy import JSON, Boolean, Column, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import relationship
-from src.shelfwatcher.db.session import Base
+
+from src.shelfwatcher.db.session import Base, UTCDateTime
 
 
 def utcnow():
@@ -29,10 +28,10 @@ class User(Base):
     user_id = Column(Integer, primary_key=True, autoincrement=True)
     store_id = Column(Integer, ForeignKey("stores.store_id"), nullable=True)
     email = Column(String(255), unique=True, nullable=False)
-    role = Column(String(50), nullable=False)  # Admin, Manager, Procurement, Floor Staff, ML Engineer, Read-only
+    role = Column(String(50), nullable=False)  # Admin, Manager, Floor Staff, ML Engineer, Read-only
     language = Column(String(10), default="en")
     password_hash = Column(String(255), nullable=False)
-    twofa_secret = Column(String(255), nullable=True)
+    created_at = Column(UTCDateTime(), default=utcnow)
 
     store = relationship("Store", back_populates="users")
 
@@ -43,10 +42,11 @@ class Camera(Base):
     camera_id = Column(Integer, primary_key=True, autoincrement=True)
     store_id = Column(Integer, ForeignKey("stores.store_id"), nullable=False)
     name = Column(String(255), nullable=False)
-    source_type = Column(String(50), nullable=False)  # phone, rtsp, replay, upload
+    source_type = Column(String(50), nullable=False)  # upload, video, replay, camera
     url_enc = Column(Text, nullable=True)
+    is_active = Column(Boolean, default=True)
     status = Column(String(50), default="ACTIVE")
-    last_seen = Column(DateTime(timezone=True), nullable=True)
+    last_seen = Column(UTCDateTime(), nullable=True)
 
     store = relationship("Store", back_populates="cameras")
     shelves = relationship("Shelf", back_populates="camera")
@@ -59,83 +59,57 @@ class Shelf(Base):
     shelf_id = Column(Integer, primary_key=True, autoincrement=True)
     camera_id = Column(Integer, ForeignKey("cameras.camera_id"), nullable=False)
     name = Column(String(255), nullable=False)
+    location_label = Column(String(255), nullable=True)
     aisle = Column(String(100), nullable=True)
     level = Column(String(50), nullable=True)
-    roi_polygon = Column(JSON, nullable=True)  # List of [x, y] coordinates
-    total_facings = Column(Integer, default=10)
-    backroom_units = Column(Integer, default=0)
-    depth_factor = Column(Numeric(5, 2), default=1.0)
+    roi_polygon = Column(JSON, nullable=True)  # Optional ROI polygon [[x, y], ...]
 
     camera = relationship("Camera", back_populates="shelves")
-    planograms = relationship("Planogram", back_populates="shelf")
+    zones = relationship("ShelfZone", back_populates="shelf")
     snapshots = relationship("ShelfSnapshot", back_populates="shelf")
-    events = relationship("Event", back_populates="shelf")
+    events = relationship("ShelfEvent", back_populates="shelf")
+    alerts = relationship("Alert", back_populates="shelf")
+
+
+class ShelfZone(Base):
+    __tablename__ = "shelf_zones"
+
+    zone_id = Column(Integer, primary_key=True, autoincrement=True)
+    shelf_id = Column(Integer, ForeignKey("shelves.shelf_id"), nullable=False)
+    name = Column(String(100), nullable=False)
+    polygon_json = Column(JSON, nullable=False)
+    normalized = Column(Boolean, default=True)
+
+    shelf = relationship("Shelf", back_populates="zones")
 
 
 class SKU(Base):
     __tablename__ = "skus"
 
     sku_id = Column(Integer, primary_key=True, autoincrement=True)
+    class_name = Column(String(120), unique=True, nullable=False)
     name_en = Column(String(255), nullable=False)
-    name_ur = Column(String(255), nullable=True)
-    category = Column(String(100), nullable=True)
-    unit_price = Column(Numeric(10, 2), nullable=False)
-    pack_size = Column(Integer, default=1)
-    shelf_life_days = Column(Integer, nullable=True)
-
-    planograms = relationship("Planogram", back_populates="sku")
-    suppliers = relationship("SKUSupplier", back_populates="sku")
-
-
-class Planogram(Base):
-    __tablename__ = "planogram"
-
-    shelf_id = Column(Integer, ForeignKey("shelves.shelf_id"), primary_key=True)
-    zone = Column(Integer, primary_key=True)
-    sku_id = Column(Integer, ForeignKey("skus.sku_id"), nullable=False)
-    facings = Column(Integer, default=1)
-    depth_capacity = Column(Integer, default=5)
-
-    shelf = relationship("Shelf", back_populates="planograms")
-    sku = relationship("SKU", back_populates="planograms")
-
-
-class Supplier(Base):
-    __tablename__ = "suppliers"
-
-    supplier_id = Column(Integer, primary_key=True, autoincrement=True)
-    name = Column(String(255), nullable=False)
-    email = Column(String(255), nullable=False)
-    phone = Column(String(50), nullable=True)
-    lead_time_days = Column(Numeric(5, 2), default=1.0)
-    moq = Column(Integer, default=1)
-
-    skus = relationship("SKUSupplier", back_populates="supplier")
-
-
-class SKUSupplier(Base):
-    __tablename__ = "sku_suppliers"
-
-    sku_id = Column(Integer, ForeignKey("skus.sku_id"), primary_key=True)
-    supplier_id = Column(Integer, ForeignKey("suppliers.supplier_id"), primary_key=True)
-    price = Column(Numeric(10, 2), nullable=False)
-    priority = Column(Integer, default=1)
-
-    sku = relationship("SKU", back_populates="suppliers")
-    supplier = relationship("Supplier", back_populates="skus")
+    brand = Column(String(100), nullable=True)
+    variant = Column(String(100), nullable=True)
+    pack_size = Column(String(50), nullable=True)
+    is_active = Column(Boolean, default=True)
 
 
 class Frame(Base):
     __tablename__ = "frames"
 
     frame_id = Column(Integer, primary_key=True, autoincrement=True)
-    camera_id = Column(Integer, ForeignKey("cameras.camera_id"), nullable=False)
-    captured_at = Column(DateTime(timezone=True), default=utcnow)
+    camera_id = Column(Integer, ForeignKey("cameras.camera_id"), nullable=False, index=True)
+    captured_at = Column(UTCDateTime(), default=utcnow, index=True)
     path = Column(Text, nullable=False)
     sha256 = Column(String(64), nullable=True)
+    width = Column(Integer, nullable=True)
+    height = Column(Integer, nullable=True)
     valid_flag = Column(Boolean, default=True)
     quality_score = Column(Float, nullable=True)
-    source = Column(String(50), default="replay")
+    quality_json = Column(JSON, nullable=True)
+    source = Column(String(50), default="upload")  # upload, video, replay, camera
+    data_origin = Column(String(50), default="local_test")  # public_dataset, local_test, real_store
 
     camera = relationship("Camera", back_populates="frames")
     detections = relationship("Detection", back_populates="frame")
@@ -145,15 +119,23 @@ class Detection(Base):
     __tablename__ = "detections"
 
     detection_id = Column(Integer, primary_key=True, autoincrement=True)
-    frame_id = Column(Integer, ForeignKey("frames.frame_id"), nullable=False)
+    frame_id = Column(Integer, ForeignKey("frames.frame_id"), nullable=False, index=True)
     shelf_id = Column(Integer, ForeignKey("shelves.shelf_id"), nullable=True)
-    detection_class = Column("class", String(100), nullable=False)
-    sku_id = Column(Integer, ForeignKey("skus.sku_id"), nullable=True)
-    bbox = Column(JSON, nullable=False)  # [x1, y1, x2, y2]
-    confidence = Column(Float, nullable=False)
-    track_id = Column(Integer, nullable=True)
-    uncertain = Column(Boolean, default=False)
-    model_version = Column(String(50), nullable=True)
+    zone_id = Column(Integer, ForeignKey("shelf_zones.zone_id"), nullable=True, index=True)
+    bbox = Column(JSON, nullable=False)  # [x1, y1, x2, y2] in full-frame pixel coordinates
+    bbox_norm = Column(JSON, nullable=True)  # [x1, y1, x2, y2] normalized
+    detector_confidence = Column(Float, nullable=False)
+    predicted_class = Column(String(120), nullable=False)  # SKU class name or "UNKNOWN"
+    sku_id = Column(Integer, ForeignKey("skus.sku_id"), nullable=True, index=True)
+    classifier_confidence = Column(Float, nullable=False)
+    is_unknown = Column(Boolean, default=False)
+    crop_valid = Column(Boolean, default=True)
+    crop_reason = Column(Text, nullable=True)
+    raw_classifier_class = Column(String(120), nullable=True)
+    unknown_reason = Column(Text, nullable=True)
+    top_k_json = Column(JSON, nullable=True)
+    detector_version = Column(String(50), nullable=True)
+    classifier_version = Column(String(50), nullable=True)
 
     frame = relationship("Frame", back_populates="detections")
 
@@ -162,173 +144,75 @@ class ShelfSnapshot(Base):
     __tablename__ = "shelf_snapshots"
 
     snapshot_id = Column(Integer, primary_key=True, autoincrement=True)
-    shelf_id = Column(Integer, ForeignKey("shelves.shelf_id"), nullable=False)
-    sku_id = Column(Integer, ForeignKey("skus.sku_id"), nullable=True)
-    captured_at = Column(DateTime(timezone=True), default=utcnow)
-    item_count = Column(Integer, default=0)
-    gap_count = Column(Integer, default=0)
-    fill_pct = Column(Float, default=100.0)
-    estimated = Column(Boolean, default=False)
-    status = Column(String(20), default="OK")  # OK, LOW, EMPTY, UNKNOWN
+    frame_id = Column(Integer, ForeignKey("frames.frame_id"), nullable=True, index=True)
+    shelf_id = Column(Integer, ForeignKey("shelves.shelf_id"), nullable=False, index=True)
+    captured_at = Column(UTCDateTime(), default=utcnow, index=True)
+    total_detected = Column(Integer, default=0)
+    total_classified = Column(Integer, default=0)
+    unknown_count = Column(Integer, default=0)
+    counts_json = Column(JSON, default=dict)  # {sku_class: visible_count}
+    zone_occupancy_json = Column(JSON, default=dict)
+    annotated_path = Column(Text, nullable=True)
+    detector_version = Column(String(50), nullable=True)
+    classifier_version = Column(String(50), nullable=True)
+    data_origin = Column(String(50), default="local_test")
+    source_type = Column(String(50), nullable=True)  # upload, video, replay, camera
+    inference_json = Column(JSON, nullable=True)  # thresholds, device, latency, image size
+    comparison_json = Column(JSON, nullable=True)  # comparability verdict vs previous snapshot
 
     shelf = relationship("Shelf", back_populates="snapshots")
 
 
-class Event(Base):
-    __tablename__ = "events"
+class ShelfEvent(Base):
+    __tablename__ = "shelf_events"
 
     event_id = Column(Integer, primary_key=True, autoincrement=True)
-    shelf_id = Column(Integer, ForeignKey("shelves.shelf_id"), nullable=False)
-    sku_id = Column(Integer, ForeignKey("skus.sku_id"), nullable=True)
-    type = Column(String(50), nullable=False)  # ITEM_REMOVED, ITEM_ADDED, GAP_OPENED, GAP_CLOSED, SHELF_REFILLED, MISPLACED
-    track_id = Column(Integer, nullable=True)
-    occurred_at = Column(DateTime(timezone=True), default=utcnow)
-    meta = Column(JSON, nullable=True)
+    shelf_id = Column(Integer, ForeignKey("shelves.shelf_id"), nullable=False, index=True)
+    zone_id = Column(Integer, ForeignKey("shelf_zones.zone_id"), nullable=True, index=True)
+    sku_id = Column(Integer, ForeignKey("skus.sku_id"), nullable=True, index=True)
+    sku_class = Column(String(120), nullable=True)
+    event_type = Column(String(50), nullable=False, index=True)  # possible_addition, possible_removal, count_changed, zone_empty, unknown_detected, low_quality_frame
+    before_count = Column(Integer, default=0)
+    after_count = Column(Integer, default=0)
+    evidence_json = Column(JSON, nullable=True)
+    occurred_at = Column(UTCDateTime(), default=utcnow, index=True)
 
     shelf = relationship("Shelf", back_populates="events")
 
 
-class DemandSeries(Base):
-    __tablename__ = "demand_series"
+class Alert(Base):
+    __tablename__ = "alerts"
 
-    store_id = Column(Integer, primary_key=True)
-    sku_id = Column(Integer, primary_key=True)
-    ts = Column(DateTime(timezone=True), primary_key=True)
-    units_removed = Column(Integer, default=0)
-    units_sold = Column(Integer, nullable=True)
-    stockout_flag = Column(Boolean, default=False)
-    promo_flag = Column(Boolean, default=False)
-    price = Column(Numeric(10, 2), nullable=True)
+    alert_id = Column(Integer, primary_key=True, autoincrement=True)
+    shelf_id = Column(Integer, ForeignKey("shelves.shelf_id"), nullable=False, index=True)
+    snapshot_id = Column(Integer, ForeignKey("shelf_snapshots.snapshot_id"), nullable=True)
+    frame_id = Column(Integer, ForeignKey("frames.frame_id"), nullable=True)
+    alert_type = Column(String(50), nullable=False)  # zone_empty, sku_not_visible, high_unknown_rate, low_quality_frame, camera_recheck_failed
+    severity = Column(String(20), default="INFO")  # INFO, WARNING
+    message = Column(Text, nullable=False)
+    evidence_json = Column(JSON, nullable=True)
+    acknowledged = Column(Boolean, default=False)
+    acknowledged_by = Column(String(120), nullable=True)
+    acknowledged_at = Column(UTCDateTime(), nullable=True)
+    dismissed = Column(Boolean, default=False)
+    created_at = Column(UTCDateTime(), default=utcnow, index=True)
 
-
-class Forecast(Base):
-    __tablename__ = "forecasts"
-
-    forecast_id = Column(Integer, primary_key=True, autoincrement=True)
-    sku_id = Column(Integer, ForeignKey("skus.sku_id"), nullable=False)
-    generated_at = Column(DateTime(timezone=True), default=utcnow)
-    horizon_days = Column(Integer, default=7)
-    p10 = Column(JSON, nullable=False)
-    p50 = Column(JSON, nullable=False)
-    p90 = Column(JSON, nullable=False)
-    predicted_stockout_at = Column(DateTime(timezone=True), nullable=True)
-    model_version = Column(String(50), nullable=True)
-    used_fallback = Column(Boolean, default=False)
+    shelf = relationship("Shelf", back_populates="alerts")
 
 
-class RestockTicket(Base):
-    __tablename__ = "restock_tickets"
-
-    ticket_id = Column(Integer, primary_key=True, autoincrement=True)
-    store_id = Column(Integer, nullable=False)
-    sku_id = Column(Integer, ForeignKey("skus.sku_id"), nullable=False)
-    shelf_id = Column(Integer, ForeignKey("shelves.shelf_id"), nullable=False)
-    supplier_id = Column(Integer, ForeignKey("suppliers.supplier_id"), nullable=False)
-    qty = Column(Integer, nullable=False)
-    cost = Column(Numeric(12, 2), nullable=False)
-    status = Column(String(50), default="DRAFT")
-    approval_required = Column(Boolean, default=False)
-    idempotency_key = Column(String(100), unique=True, nullable=False)
-    reasoning = Column(JSON, nullable=True)
-    created_by = Column(String(50), default="agent")
-    created_at = Column(DateTime(timezone=True), default=utcnow)
-    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
-
-
-class Approval(Base):
-    __tablename__ = "approvals"
-
-    approval_id = Column(Integer, primary_key=True, autoincrement=True)
-    ticket_id = Column(Integer, ForeignKey("restock_tickets.ticket_id"), nullable=False)
-    requested_at = Column(DateTime(timezone=True), default=utcnow)
-    decided_by = Column(Integer, ForeignKey("users.user_id"), nullable=True)
-    decision = Column(String(50), nullable=True)  # APPROVED, REJECTED
-    decided_at = Column(DateTime(timezone=True), nullable=True)
-    note = Column(Text, nullable=True)
-    edited_qty = Column(Integer, nullable=True)
-
-
-class AgentLog(Base):
-    __tablename__ = "agent_logs"
-
-    log_id = Column(Integer, primary_key=True, autoincrement=True)
-    ticket_id = Column(Integer, ForeignKey("restock_tickets.ticket_id"), nullable=True)
-    tool = Column(String(100), nullable=False)
-    arguments = Column(JSON, nullable=True)
-    result = Column(JSON, nullable=True)
-    reasoning_summary = Column(Text, nullable=True)
-    ts = Column(DateTime(timezone=True), default=utcnow)
-
-
-class Verification(Base):
-    __tablename__ = "verifications"
-
-    verification_id = Column(Integer, primary_key=True, autoincrement=True)
-    ticket_id = Column(Integer, ForeignKey("restock_tickets.ticket_id"), nullable=False)
-    scheduled_at = Column(DateTime(timezone=True), nullable=False)
-    executed_at = Column(DateTime(timezone=True), nullable=True)
-    fill_pct = Column(Float, nullable=True)
-    outcome = Column(String(50), nullable=True)  # VERIFIED_FILLED, NOT_FILLED, INCONCLUSIVE
-    image_path = Column(Text, nullable=True)
-
-
-class OutboundEmail(Base):
-    __tablename__ = "outbound_emails"
-
-    email_id = Column(Integer, primary_key=True, autoincrement=True)
-    ticket_id = Column(Integer, ForeignKey("restock_tickets.ticket_id"), nullable=False)
-    to_addr = Column(String(255), nullable=False)
-    subject = Column(String(255), nullable=False)
-    body = Column(Text, nullable=False)
-    sent_at = Column(DateTime(timezone=True), default=utcnow)
-    status = Column(String(50), default="SENT")  # SENT, DRYRUN, FAILED
-    message_id = Column(String(100), nullable=True)
-
-
-class Summary(Base):
-    __tablename__ = "summaries"
-
-    summary_id = Column(Integer, primary_key=True, autoincrement=True)
-    store_id = Column(Integer, nullable=False)
-    summary_date = Column(DateTime(timezone=True), nullable=False)
-    language = Column(String(10), default="en")
-    text = Column(Text, nullable=False)
-    facts = Column(JSON, nullable=False)
-    image_refs = Column(JSON, nullable=True)
-
-
-class ChatLog(Base):
-    __tablename__ = "chat_logs"
-
-    chat_id = Column(Integer, primary_key=True, autoincrement=True)
-    user_id = Column(Integer, ForeignKey("users.user_id"), nullable=True)
-    question = Column(Text, nullable=False)
-    language = Column(String(10), default="en")
-    generated_sql = Column(Text, nullable=True)
-    answer = Column(Text, nullable=True)
-    latency_ms = Column(Integer, nullable=True)
-    ts = Column(DateTime(timezone=True), default=utcnow)
-    blocked_reason = Column(String(100), nullable=True)
-
-
-class ModelRegistry(Base):
+class ModelRegistryEntry(Base):
     __tablename__ = "model_registry"
 
-    model_id = Column(Integer, primary_key=True, autoincrement=True)
-    kind = Column(String(50), nullable=False)  # detector, forecaster
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    model_id = Column(String(100), nullable=False)
+    model_type = Column(String(50), nullable=False)  # detector | classifier
     version = Column(String(50), nullable=False)
-    metrics = Column(JSON, nullable=True)
-    status = Column(String(50), default="CANDIDATE")  # CHAMPION, CANDIDATE, RETIRED
-    trained_at = Column(DateTime(timezone=True), default=utcnow)
-    path = Column(Text, nullable=False)
-
-
-class Glossary(Base):
-    __tablename__ = "glossary"
-
-    term_en = Column(String(100), primary_key=True)
-    term_ur = Column(String(100), nullable=False)
-    unit = Column(String(50), nullable=True)
+    artifact_path = Column(Text, nullable=False)
+    checksum = Column(String(128), nullable=True)
+    dataset_info = Column(Text, nullable=True)
+    metrics_json = Column(JSON, nullable=True)
+    class_map_path = Column(Text, nullable=True)
+    created_at = Column(UTCDateTime(), default=utcnow)
 
 
 class Setting(Base):
@@ -336,4 +220,149 @@ class Setting(Base):
 
     key = Column(String(100), primary_key=True)
     value = Column(JSON, nullable=False)
-    scope = Column(String(50), default="global")
+    scope = Column(String(50), default="system")
+    updated_at = Column(UTCDateTime(), default=utcnow)
+
+
+class Supplier(Base):
+    __tablename__ = "suppliers"
+
+    supplier_id = Column(Integer, primary_key=True, autoincrement=True)
+    store_id = Column(Integer, ForeignKey("stores.store_id"), nullable=False, index=True)
+    name = Column(String(255), nullable=False)
+    email = Column(String(255), nullable=False)
+    phone = Column(String(50), nullable=True)
+    sku_classes_json = Column(JSON, default=list)
+    is_authorized = Column(Boolean, default=True)
+    created_at = Column(UTCDateTime(), default=utcnow)
+
+
+class Ticket(Base):
+    __tablename__ = "tickets"
+
+    ticket_id = Column(Integer, primary_key=True, autoincrement=True)
+    store_id = Column(Integer, ForeignKey("stores.store_id"), nullable=False, index=True)
+    shelf_id = Column(Integer, ForeignKey("shelves.shelf_id"), nullable=False, index=True)
+    zone_id = Column(Integer, ForeignKey("shelf_zones.zone_id"), nullable=True)
+    snapshot_id = Column(Integer, ForeignKey("shelf_snapshots.snapshot_id"), nullable=True)
+    issue_type = Column(String(80), nullable=False)  # zone_empty, low_visibility, high_unknown_rate, camera_failure
+    description = Column(Text, nullable=False)
+    priority = Column(String(20), default="MEDIUM")  # LOW, MEDIUM, HIGH, CRITICAL
+    status = Column(String(30), default="open", index=True)  # open, in_progress, resolved, closed
+    assigned_to_user_id = Column(Integer, ForeignKey("users.user_id"), nullable=True)
+    created_by_user_id = Column(Integer, ForeignKey("users.user_id"), nullable=True)
+    dedup_key = Column(String(160), nullable=True, index=True)
+    evidence_json = Column(JSON, nullable=True)
+    created_at = Column(UTCDateTime(), default=utcnow, index=True)
+    updated_at = Column(UTCDateTime(), default=utcnow, onupdate=utcnow)
+
+
+class AgentTask(Base):
+    __tablename__ = "agent_tasks"
+
+    task_id = Column(String(64), primary_key=True)
+    store_id = Column(Integer, ForeignKey("stores.store_id"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.user_id"), nullable=True)
+    task_type = Column(String(80), nullable=False)
+    status = Column(String(30), default="pending", index=True)  # pending, running, waiting_approval, completed, failed
+    input_json = Column(JSON, nullable=True)
+    output_json = Column(JSON, nullable=True)
+    error_message = Column(Text, nullable=True)
+    idempotency_key = Column(String(128), unique=True, nullable=True)
+    created_at = Column(UTCDateTime(), default=utcnow, index=True)
+    updated_at = Column(UTCDateTime(), default=utcnow, onupdate=utcnow)
+    completed_at = Column(UTCDateTime(), nullable=True)
+
+
+class ApprovalRequest(Base):
+    __tablename__ = "approval_requests"
+
+    approval_id = Column(Integer, primary_key=True, autoincrement=True)
+    store_id = Column(Integer, ForeignKey("stores.store_id"), nullable=False, index=True)
+    agent_task_id = Column(String(64), ForeignKey("agent_tasks.task_id"), nullable=True, index=True)
+    requested_action = Column(String(100), nullable=False)
+    action_params_json = Column(JSON, nullable=False)
+    evidence_json = Column(JSON, nullable=True)
+    requesting_user_id = Column(Integer, ForeignKey("users.user_id"), nullable=True)
+    approving_user_id = Column(Integer, ForeignKey("users.user_id"), nullable=True)
+    status = Column(String(30), default="pending", index=True)  # pending, approved, rejected, expired
+    decision_comment = Column(Text, nullable=True)
+    expires_at = Column(UTCDateTime(), nullable=True)
+    created_at = Column(UTCDateTime(), default=utcnow, index=True)
+    decided_at = Column(UTCDateTime(), nullable=True)
+
+
+class EmailLog(Base):
+    __tablename__ = "email_logs"
+
+    email_id = Column(Integer, primary_key=True, autoincrement=True)
+    store_id = Column(Integer, ForeignKey("stores.store_id"), nullable=False, index=True)
+    approval_id = Column(Integer, ForeignKey("approval_requests.approval_id"), nullable=True, index=True)
+    supplier_id = Column(Integer, ForeignKey("suppliers.supplier_id"), nullable=True)
+    recipient_email = Column(String(255), nullable=False)
+    subject = Column(String(500), nullable=False)
+    body = Column(Text, nullable=False)
+    status = Column(String(30), default="draft", index=True)  # draft, pending_approval, approved, sent, failed, rejected
+    idempotency_key = Column(String(128), unique=True, nullable=True)
+    error_message = Column(Text, nullable=True)
+    sent_at = Column(UTCDateTime(), nullable=True)
+    created_at = Column(UTCDateTime(), default=utcnow, index=True)
+
+
+class ScheduledRecheck(Base):
+    __tablename__ = "scheduled_rechecks"
+
+    recheck_id = Column(Integer, primary_key=True, autoincrement=True)
+    store_id = Column(Integer, ForeignKey("stores.store_id"), nullable=False, index=True)
+    shelf_id = Column(Integer, ForeignKey("shelves.shelf_id"), nullable=False, index=True)
+    camera_id = Column(Integer, ForeignKey("cameras.camera_id"), nullable=False)
+    celery_task_id = Column(String(128), nullable=True)
+    scheduled_for = Column(UTCDateTime(), nullable=False, index=True)
+    timezone = Column(String(100), default="UTC")
+    status = Column(String(30), default="scheduled", index=True)  # scheduled, running, completed, failed, cancelled
+    previous_snapshot_id = Column(Integer, ForeignKey("shelf_snapshots.snapshot_id"), nullable=True)
+    result_snapshot_id = Column(Integer, ForeignKey("shelf_snapshots.snapshot_id"), nullable=True)
+    comparison_summary_json = Column(JSON, nullable=True)
+    error_message = Column(Text, nullable=True)
+    created_by_user_id = Column(Integer, ForeignKey("users.user_id"), nullable=True)
+    created_at = Column(UTCDateTime(), default=utcnow)
+    executed_at = Column(UTCDateTime(), nullable=True)
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+
+    audit_id = Column(Integer, primary_key=True, autoincrement=True)
+    store_id = Column(Integer, ForeignKey("stores.store_id"), nullable=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.user_id"), nullable=True)
+    actor_type = Column(String(30), default="system")  # user, agent, system, celery
+    action = Column(String(120), nullable=False, index=True)
+    resource_type = Column(String(80), nullable=True)
+    resource_id = Column(String(80), nullable=True)
+    details_json = Column(JSON, nullable=True)
+    created_at = Column(UTCDateTime(), default=utcnow, index=True)
+
+
+class ChatSession(Base):
+    __tablename__ = "chat_sessions"
+
+    session_id = Column(String(64), primary_key=True)
+    store_id = Column(Integer, ForeignKey("stores.store_id"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.user_id"), nullable=True)
+    language = Column(String(10), default="en")
+    title = Column(String(255), nullable=True)
+    created_at = Column(UTCDateTime(), default=utcnow)
+    updated_at = Column(UTCDateTime(), default=utcnow, onupdate=utcnow)
+
+
+class ChatMessage(Base):
+    __tablename__ = "chat_messages"
+
+    message_id = Column(Integer, primary_key=True, autoincrement=True)
+    session_id = Column(String(64), ForeignKey("chat_sessions.session_id"), nullable=False, index=True)
+    role = Column(String(20), nullable=False)  # user, assistant, system
+    content = Column(Text, nullable=False)
+    language = Column(String(10), default="en")
+    sql_query = Column(Text, nullable=True)
+    evidence_json = Column(JSON, nullable=True)
+    created_at = Column(UTCDateTime(), default=utcnow, index=True)

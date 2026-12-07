@@ -1,175 +1,73 @@
 from dataclasses import dataclass, field
-from typing import List, Dict, Tuple, Optional, Any
-from datetime import datetime, timezone
-import numpy as np
+from typing import Dict, List, Optional, Set
 
-from src.shelfwatcher.vision.detector import Detection, compute_iou
-from src.shelfwatcher.config import settings
-from src.shelfwatcher import clock
+from src.shelfwatcher.vision.schemas import ClassifiedDetection, FrameResult
 
 
 @dataclass
-class ShelfSnapshotResult:
-    shelf_id: int
-    sku_id: Optional[int]
-    captured_at: datetime
-    item_count: int
-    gap_count: int
-    fill_pct: float
-    estimated: bool
-    status: str  # OK, LOW, EMPTY, UNKNOWN
-    item_counts_by_sku: Dict[int, int] = field(default_factory=dict)
-    misplaced_items: List[Dict[str, Any]] = field(default_factory=list)
+class CountingSummary:
+    """Aggregated visible product counts for a single frame (not total store inventory)."""
+
+    total_detected: int
+    total_classified: int
+    unknown_count: int
+    visible_counts: Dict[str, int] = field(default_factory=dict)
+    zone_counts: Dict[str, Dict[str, int]] = field(default_factory=dict)
 
 
-class StabilityFilter:
+def aggregate_visible_counts(
+    detections: List[ClassifiedDetection],
+    zone_filter: Optional[str] = None,
+) -> CountingSummary:
     """
-    Accepts a state change (such as fill status or gap count) only after
-    N_CONSISTENT (default 2) consecutive identical frames per shelf.
+    Aggregate visible product counts per SKU from classified detections.
+    - Keeps UNKNOWN detections separate from known SKU counts.
+    - Prevents double-counting by tracking detection index within the frame.
+    - Supports optional filtering by zone_name.
     """
+    visible_counts: Dict[str, int] = {}
+    zone_counts: Dict[str, Dict[str, int]] = {}
+    seen_indices: Set[int] = set()
 
-    def __init__(self, n_consistent: int = settings.n_consistent):
-        self.n_consistent = n_consistent
-        self._history: Dict[int, List[str]] = {}  # shelf_id -> list of state signatures
-        self._current_accepted: Dict[int, str] = {}
+    total_detected = 0
+    total_classified = 0
+    unknown_count = 0
 
-    def update(self, shelf_id: int, state_signature: str) -> str:
-        """
-        Takes the current observed state signature for a shelf,
-        and returns the accepted filtered state signature.
-        """
-        if shelf_id not in self._history:
-            self._history[shelf_id] = [state_signature]
-            self._current_accepted[shelf_id] = state_signature
-            return state_signature
+    for det in detections:
+        if det.index in seen_indices:
+            continue
+        seen_indices.add(det.index)
 
-        history = self._history[shelf_id]
-        history.append(state_signature)
+        if zone_filter is not None and det.zone_name != zone_filter:
+            continue
 
-        # Keep only the last n_consistent entries
-        if len(history) > self.n_consistent:
-            history.pop(0)
+        total_detected += 1
 
-        # If all recent observations are identical, accept the state
-        if len(history) == self.n_consistent and all(s == state_signature for s in history):
-            self._current_accepted[shelf_id] = state_signature
+        if det.is_unknown or det.predicted_class == "UNKNOWN":
+            unknown_count += 1
+            if det.zone_name:
+                z_map = zone_counts.setdefault(det.zone_name, {})
+                z_map["UNKNOWN"] = z_map.get("UNKNOWN", 0) + 1
+        else:
+            total_classified += 1
+            sku_cls = det.predicted_class
+            visible_counts[sku_cls] = visible_counts.get(sku_cls, 0) + 1
+            if det.zone_name:
+                z_map = zone_counts.setdefault(det.zone_name, {})
+                z_map[sku_cls] = z_map.get(sku_cls, 0) + 1
 
-        return self._current_accepted[shelf_id]
-
-
-# Global stability filter instance
-global_stability_filter = StabilityFilter(n_consistent=settings.n_consistent)
-
-
-def build_snapshot(
-    shelf: Any,
-    detections: List[Detection],
-    planograms: List[Any],
-    apply_stability: bool = True
-) -> ShelfSnapshotResult:
-    """
-    Computes item counts, gap counts, fill percentage, depth estimation, and misplaced items
-    according to context.md Section 9.3.
-    """
-    shelf_id = getattr(shelf, "shelf_id", 1)
-    total_facings = getattr(shelf, "total_facings", 10) or 10
-    depth_factor = float(getattr(shelf, "depth_factor", 1.0) or 1.0)
-    now_ts = clock.now()
-
-    # Filter out uncertain detections from counts
-    confident_detections = [d for d in detections if not d.uncertain]
-
-    # Map planogram zones: zone_index -> expected sku_id, facings
-    # In normalized ROI coordinates, slice shelf horizontally into zones
-    zone_count = max(len(planograms), 1)
-    zone_width = 1.0 / zone_count
-
-    expected_zones: Dict[int, int] = {}  # zone_index -> sku_id
-    for pl in planograms:
-        z_idx = getattr(pl, "zone", 1) - 1  # 0-indexed zone
-        expected_zones[z_idx] = getattr(pl, "sku_id", None)
-
-    item_counts_by_sku: Dict[int, int] = {}
-    misplaced_items: List[Dict[str, Any]] = []
-    occupied_zones: set = set()
-
-    # Separate items and explicit gaps
-    item_dets = [d for d in confident_detections if d.cls != "gap" and d.cls != "person"]
-    gap_dets = [d for d in confident_detections if d.cls == "gap"]
-
-    for det in item_dets:
-        # Determine center x in normalized coordinates
-        cx = (det.bbox[0] + det.bbox[2]) / 2.0
-        zone_idx = min(int(cx / zone_width), zone_count - 1)
-
-        # Check if SKU is misplaced
-        expected_sku = expected_zones.get(zone_idx)
-        if expected_sku is not None and det.sku_id is not None and det.sku_id != expected_sku:
-            misplaced_items.append({
-                "detected_sku": det.sku_id,
-                "expected_sku": expected_sku,
-                "zone": zone_idx + 1,
-                "bbox": det.bbox
-            })
-
-        # Count item
-        if det.sku_id is not None:
-            item_counts_by_sku[det.sku_id] = item_counts_by_sku.get(det.sku_id, 0) + 1
-            occupied_zones.add(zone_idx)
-
-    # Depth estimation
-    estimated = False
-    total_visible_front = sum(item_counts_by_sku.values())
-    if depth_factor > 1.0:
-        total_items = int(round(total_visible_front * depth_factor))
-        estimated = True
-    else:
-        total_items = total_visible_front
-
-    # Gap count logic: union of detected gaps and planogram facings with no item
-    # De-duplicated by IoU > 0.3
-    unique_gaps = []
-    for g in gap_dets:
-        is_dup = False
-        for ug in unique_gaps:
-            if compute_iou(g.bbox, ug.bbox) > 0.30:
-                is_dup = True
-                break
-        if not is_dup:
-            unique_gaps.append(g)
-
-    # Empty planogram zones count
-    empty_planogram_zones = zone_count - len(occupied_zones)
-    gap_count = max(len(unique_gaps), empty_planogram_zones)
-
-    # Fill percentage bounded [0, 100]
-    occupied_facings = min(total_facings, max(0, total_facings - gap_count))
-    fill_pct = (occupied_facings / float(total_facings)) * 100.0
-    fill_pct = max(0.0, min(100.0, fill_pct))
-
-    # Raw status
-    if fill_pct == 0.0:
-        raw_status = "EMPTY"
-    elif fill_pct < 30.0:
-        raw_status = "LOW"
-    else:
-        raw_status = "OK"
-
-    # Stability filter application
-    if apply_stability:
-        accepted_status = global_stability_filter.update(shelf_id, raw_status)
-    else:
-        accepted_status = raw_status
-
-    return ShelfSnapshotResult(
-        shelf_id=shelf_id,
-        sku_id=None,
-        captured_at=now_ts,
-        item_count=total_items,
-        gap_count=gap_count,
-        fill_pct=round(fill_pct, 2),
-        estimated=estimated,
-        status=accepted_status,
-        item_counts_by_sku=item_counts_by_sku,
-        misplaced_items=misplaced_items
+    # Deterministic key order
+    sorted_visible = dict(sorted(visible_counts.items()))
+    return CountingSummary(
+        total_detected=total_detected,
+        total_classified=total_classified,
+        unknown_count=unknown_count,
+        visible_counts=sorted_visible,
+        zone_counts=zone_counts,
     )
+
+
+def summarize_frame_counts(frame_result: FrameResult, zone_name: Optional[str] = None) -> Dict[str, int]:
+    """Convenience interface matching Section 9.8 of PROJECT_CONTEXT.md."""
+    summary = aggregate_visible_counts(frame_result.detections, zone_filter=zone_name)
+    return summary.visible_counts

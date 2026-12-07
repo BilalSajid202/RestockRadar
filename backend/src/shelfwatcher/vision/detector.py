@@ -1,188 +1,135 @@
-from dataclasses import dataclass
-from typing import List, Optional, Tuple, Dict
+import logging
 import os
-import yaml
+from typing import Dict, List, Optional
+
 import numpy as np
 
 from src.shelfwatcher.config import settings
+from src.shelfwatcher.vision.crops import clip_bbox_xyxy
+from src.shelfwatcher.vision.schemas import DetectorBox
 
-# Load class mapping from data.yaml (single source of truth)
-DATA_YAML_PATH = os.path.join(os.path.dirname(__file__), "..", "..", "..", "data", "yolo", "data.yaml")
-
-CLASS_NAMES: Dict[int, str] = {
-    0: "gap",
-    1: "milk_1l",
-    2: "yogurt_500g",
-    3: "apple_juice_1l",
-    4: "orange_juice_1l",
-    5: "white_bread_400g",
-    6: "corn_flakes_375g",
-    7: "cooking_oil_1l",
-    8: "basmati_rice_1kg",
-    9: "tomato_ketchup_500g",
-    10: "black_tea_400g",
-    11: "person"
-}
-
-# SKU ID mapping (gap and person are None)
-CLASS_TO_SKU: Dict[str, Optional[int]] = {
-    "gap": None,
-    "milk_1l": 1,
-    "yogurt_500g": 2,
-    "apple_juice_1l": 3,
-    "orange_juice_1l": 4,
-    "white_bread_400g": 5,
-    "corn_flakes_375g": 6,
-    "cooking_oil_1l": 7,
-    "basmati_rice_1kg": 8,
-    "tomato_ketchup_500g": 9,
-    "black_tea_400g": 10,
-    "person": None
-}
+logger = logging.getLogger(__name__)
 
 
-@dataclass
-class Detection:
-    cls: str
-    sku_id: Optional[int]
-    bbox: Tuple[float, float, float, float]  # (x1, y1, x2, y2) normalized in [0.0, 1.0]
-    conf: float
-    uncertain: bool = False
-    model_version: str = "v1"
-
-    @property
-    def area(self) -> float:
-        w = max(0.0, self.bbox[2] - self.bbox[0])
-        h = max(0.0, self.bbox[3] - self.bbox[1])
-        return w * h
-
-
-def compute_iou(boxA: Tuple[float, float, float, float], boxB: Tuple[float, float, float, float]) -> float:
-    xA = max(boxA[0], boxB[0])
-    yA = max(boxA[1], boxB[1])
-    xB = min(boxA[2], boxB[2])
-    yB = min(boxA[3], boxB[3])
-
-    inter_w = max(0.0, xB - xA)
-    inter_h = max(0.0, yB - yA)
-    inter_area = inter_w * inter_h
-
-    areaA = (boxA[2] - boxA[0]) * (boxA[3] - boxA[1])
-    areaB = (boxB[2] - boxB[0]) * (boxB[3] - boxB[1])
-    union_area = areaA + areaB - inter_area
-
-    if union_area <= 0:
-        return 0.0
-    return inter_area / union_area
-
-
-def apply_nms(detections: List[Detection], iou_threshold: float = 0.50) -> List[Detection]:
-    """Applies Non-Maximum Suppression within identical detection classes."""
-    if not detections:
-        return []
-
-    # Sort descending by confidence
-    sorted_dets = sorted(detections, key=lambda d: d.conf, reverse=True)
-    kept: List[Detection] = []
-
-    for det in sorted_dets:
-        suppress = False
-        for k in kept:
-            if det.cls == k.cls and compute_iou(det.bbox, k.bbox) > iou_threshold:
-                suppress = True
-                break
-        if not suppress:
-            kept.append(det)
-
-    return kept
-
-
-class ShelfDetector:
+class ProductDetector:
     """
-    YOLOv8-based detector interface with support for PyTorch weights and fallback.
+    Stage A: Generic product detector backed by Ultralytics YOLO (`product_detector.pt`).
+    Loads weights once and reuses them across frames.
     """
 
-    def __init__(self, weights_path: Optional[str] = None):
-        self.weights_path = weights_path
-        self.model = None
-        self.model_version = "v1"
+    def __init__(
+        self,
+        weights_path: Optional[str] = None,
+        device: Optional[str] = None,
+        imgsz: Optional[int] = None,
+        model_version: Optional[str] = None,
+    ):
+        resolved = settings.resolve_path(weights_path or settings.detector_weights)
+        if not os.path.exists(resolved):
+            raise FileNotFoundError(
+                f"Detector weights not found at '{resolved}'. "
+                "Verify DETECTOR_WEIGHTS in configuration."
+            )
 
-        if weights_path and os.path.exists(weights_path):
-            try:
-                from ultralytics import YOLO
-                self.model = YOLO(weights_path)
-            except Exception:
-                self.model = None
+        from ultralytics import YOLO
+
+        self.weights_path = resolved
+        self.device = device or settings.inference_device
+        self.imgsz = imgsz or settings.detector_image_size
+        self.model_version = model_version or settings.detector_model_version
+
+        logger.info("Loading YOLO product detector from %s (device=%s)", self.weights_path, self.device)
+        self.model = YOLO(self.weights_path)
+        self.class_names: Dict[int, str] = {
+            int(k): str(v) for k, v in getattr(self.model, "names", {0: "object"}).items()
+        }
 
     def detect(
         self,
-        roi_image: np.ndarray,
-        conf: float = settings.conf_threshold,
-        uncertain_thresh: float = 0.25,
-        min_area_ratio: float = 0.0005
-    ) -> List[Detection]:
-        """
-        Executes detection on a shelf ROI image.
-        Detections with conf >= conf are confident detections.
-        Detections with uncertain_thresh <= conf < conf are tagged uncertain=True.
-        """
-        results: List[Detection] = []
+        frame: np.ndarray,
+        conf: Optional[float] = None,
+        iou: Optional[float] = None,
+        imgsz: Optional[int] = None,
+    ) -> List[DetectorBox]:
+        """Run generic product detection on a BGR image and return clipped boxes."""
+        if frame is None or frame.size == 0:
+            return []
 
-        if self.model is not None:
-            # Ultralytics inference
-            preds = self.model(roi_image, conf=uncertain_thresh, verbose=False)[0]
-            boxes = preds.boxes
-            img_h, img_w = roi_image.shape[:2]
+        img_h, img_w = frame.shape[:2]
+        conf_thresh = settings.detector_confidence if conf is None else float(conf)
+        iou_thresh = settings.iou_nms if iou is None else float(iou)
+        image_size = self.imgsz if imgsz is None else int(imgsz)
 
-            for box in boxes:
-                c_idx = int(box.cls[0].item())
-                confidence = float(box.conf[0].item())
-                cls_name = CLASS_NAMES.get(c_idx, f"unknown_{c_idx}")
-                sku_id = CLASS_TO_SKU.get(cls_name)
+        results = self.model.predict(
+            source=frame,
+            conf=conf_thresh,
+            iou=iou_thresh,
+            imgsz=image_size,
+            device=self.device,
+            verbose=False,
+        )
 
-                # Normalized coordinates (x1, y1, x2, y2)
-                xyxy = box.xyxy[0].cpu().numpy()
-                norm_bbox = (
-                    float(xyxy[0] / img_w),
-                    float(xyxy[1] / img_h),
-                    float(xyxy[2] / img_w),
-                    float(xyxy[3] / img_h)
+        if not results:
+            return []
+
+        boxes = results[0].boxes
+        if boxes is None or len(boxes) == 0:
+            return []
+
+        detections: List[DetectorBox] = []
+        for box in boxes:
+            xyxy = box.xyxy[0].cpu().numpy()
+            clipped = clip_bbox_xyxy(
+                x1=float(xyxy[0]),
+                y1=float(xyxy[1]),
+                x2=float(xyxy[2]),
+                y2=float(xyxy[3]),
+                image_width=img_w,
+                image_height=img_h,
+            )
+            if clipped is None:
+                continue
+
+            cls_id = int(box.cls[0].item())
+            cls_name = self.class_names.get(cls_id, "object")
+            confidence = float(box.conf[0].item())
+
+            detections.append(
+                DetectorBox(
+                    bbox=clipped,
+                    bbox_norm=clipped.to_normalized(img_w, img_h),
+                    confidence=confidence,
+                    class_id=cls_id,
+                    class_name=cls_name,
+                    model_version=self.model_version,
                 )
+            )
 
-                # Filter min area
-                w_norm = norm_bbox[2] - norm_bbox[0]
-                h_norm = norm_bbox[3] - norm_bbox[1]
-                if (w_norm * h_norm) < min_area_ratio:
-                    continue
-
-                is_uncertain = confidence < conf
-                results.append(Detection(
-                    cls=cls_name,
-                    sku_id=sku_id,
-                    bbox=norm_bbox,
-                    conf=confidence,
-                    uncertain=is_uncertain,
-                    model_version=self.model_version
-                ))
-
-            # Apply NMS
-            results = apply_nms(results, iou_threshold=settings.iou_nms)
-
-        return results
+        return detections
 
 
-# Global singleton detector instance
-_default_detector: Optional[ShelfDetector] = None
+_detector_instance: Optional[ProductDetector] = None
 
 
-def get_detector(weights_path: Optional[str] = None) -> ShelfDetector:
-    global _default_detector
-    if _default_detector is None or weights_path is not None:
-        _default_detector = ShelfDetector(weights_path=weights_path)
-    return _default_detector
+def get_detector(
+    weights_path: Optional[str] = None,
+    device: Optional[str] = None,
+    force_reload: bool = False,
+) -> ProductDetector:
+    """Return cached singleton ProductDetector instance."""
+    global _detector_instance
+    if force_reload or _detector_instance is None:
+        _detector_instance = ProductDetector(weights_path=weights_path, device=device)
+    elif weights_path is not None:
+        resolved = settings.resolve_path(weights_path)
+        if resolved != _detector_instance.weights_path:
+            _detector_instance = ProductDetector(weights_path=resolved, device=device)
+    return _detector_instance
 
 
-def detect(roi_image: np.ndarray, conf: float = settings.conf_threshold) -> List[Detection]:
-    """Top-level functional interface conforming to Section 9.2."""
-    detector = get_detector()
-    return detector.detect(roi_image=roi_image, conf=conf)
+def detect_products(
+    frame: np.ndarray,
+    conf: Optional[float] = None,
+) -> List[DetectorBox]:
+    """Top-level interface returning generic product detections for one frame."""
+    return get_detector().detect(frame=frame, conf=conf)

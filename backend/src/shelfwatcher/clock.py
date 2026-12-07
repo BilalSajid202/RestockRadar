@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 from typing import Optional
+
 from src.shelfwatcher.config import settings
 
 # Global override for simulation clock during runtime

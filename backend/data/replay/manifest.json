@@ -1,0 +1,178 @@
+{
+  "data_origin": "local_test",
+  "description": "Edited derivatives of one shelf photo for pipeline demonstration; not real store footage.",
+  "source_image": "trained/shelf_demo_annotated.jpg",
+  "source_caveat": "The bundled source photo already contains drawn boxes and labels from an earlier run.",
+  "image_size": [
+    960,
+    1280
+  ],
+  "detector_version": "detector-v1",
+  "detector_confidence": 0.25,
+  "removal_groups": {
+    "A": [
+      [
+        3.6,
+        209.4,
+        88.6,
+        303.1
+      ],
+      [
+        148.6,
+        204.9,
+        201.4,
+        306.8
+      ]
+    ],
+    "B": [
+      [
+        258.3,
+        193.5,
+        313.0,
+        306.5
+      ],
+      [
+        426.7,
+        201.8,
+        481.8,
+        307.9
+      ]
+    ],
+    "C": [
+      [
+        544.7,
+        202.6,
+        601.2,
+        306.3
+      ]
+    ]
+  },
+  "edit_method": "box filled with a neutral dark shelf-back gradient, seam inpainted (OpenCV TELEA)",
+  "frames": [
+    {
+      "file": "20261008_080000.jpg",
+      "captured_at": "2026-10-08T08:00:00+00:00",
+      "step": "baseline",
+      "removed_groups": [],
+      "removed_boxes": 0,
+      "effect": null,
+      "detector_count_measured": 144
+    },
+    {
+      "file": "20261008_083000.jpg",
+      "captured_at": "2026-10-08T08:30:00+00:00",
+      "step": "baseline",
+      "removed_groups": [],
+      "removed_boxes": 0,
+      "effect": null,
+      "detector_count_measured": 144
+    },
+    {
+      "file": "20261008_090000.jpg",
+      "captured_at": "2026-10-08T09:00:00+00:00",
+      "step": "two products removed",
+      "removed_groups": [
+        "A"
+      ],
+      "removed_boxes": 2,
+      "effect": null,
+      "detector_count_measured": 141
+    },
+    {
+      "file": "20261008_093000.jpg",
+      "captured_at": "2026-10-08T09:30:00+00:00",
+      "step": "removal persists",
+      "removed_groups": [
+        "A"
+      ],
+      "removed_boxes": 2,
+      "effect": null,
+      "detector_count_measured": 142
+    },
+    {
+      "file": "20261008_100000.jpg",
+      "captured_at": "2026-10-08T10:00:00+00:00",
+      "step": "two more removed",
+      "removed_groups": [
+        "A",
+        "B"
+      ],
+      "removed_boxes": 4,
+      "effect": null,
+      "detector_count_measured": 139
+    },
+    {
+      "file": "20261008_103000.jpg",
+      "captured_at": "2026-10-08T10:30:00+00:00",
+      "step": "one-frame dropout (occlusion-like); consistency rule should ignore it",
+      "removed_groups": [
+        "A",
+        "B",
+        "C"
+      ],
+      "removed_boxes": 5,
+      "effect": null,
+      "detector_count_measured": 138
+    },
+    {
+      "file": "20261008_110000.jpg",
+      "captured_at": "2026-10-08T11:00:00+00:00",
+      "step": "state persists",
+      "removed_groups": [
+        "A",
+        "B"
+      ],
+      "removed_boxes": 4,
+      "effect": null,
+      "detector_count_measured": 139
+    },
+    {
+      "file": "20261008_113000.jpg",
+      "captured_at": "2026-10-08T11:30:00+00:00",
+      "step": "state persists",
+      "removed_groups": [
+        "A",
+        "B"
+      ],
+      "removed_boxes": 4,
+      "effect": null,
+      "detector_count_measured": 139
+    },
+    {
+      "file": "20261008_120000.jpg",
+      "captured_at": "2026-10-08T12:00:00+00:00",
+      "step": "restocked",
+      "removed_groups": [],
+      "removed_boxes": 0,
+      "effect": null,
+      "detector_count_measured": 144
+    },
+    {
+      "file": "20261008_123000.jpg",
+      "captured_at": "2026-10-08T12:30:00+00:00",
+      "step": "restocked",
+      "removed_groups": [],
+      "removed_boxes": 0,
+      "effect": null,
+      "detector_count_measured": 144
+    },
+    {
+      "file": "20261008_130000.jpg",
+      "captured_at": "2026-10-08T13:00:00+00:00",
+      "step": "lights off: quality gate should reject",
+      "removed_groups": [],
+      "removed_boxes": 0,
+      "effect": "dark",
+      "detector_count_measured": null
+    },
+    {
+      "file": "20261008_133000.jpg",
+      "captured_at": "2026-10-08T13:30:00+00:00",
+      "step": "baseline",
+      "removed_groups": [],
+      "removed_boxes": 0,
+      "effect": null,
+      "detector_count_measured": 144
+    }
+  ]
+}

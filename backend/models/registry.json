@@ -1,51 +1,27 @@
 {
-  "models": [
-    {
-      "model_id": "forecaster-lstm-v1",
-      "kind": "forecaster",
-      "version": "v1",
-      "metrics": {
-        "wape_lstm": 27.32,
-        "wape_baseline_ma": 26.5,
-        "wape_baseline_sn": 37.63,
-        "data_origin": "simulated"
-      },
-      "path": "D:\\University\\7th sem\\Data visualization\\Project\\RestockRadar\\backend\\models\\forecaster\\v1\\best.pt",
-      "status": "CANDIDATE",
-      "trained_at": "2026-10-08T06:12:11.757835+00:00"
-    },
-    {
-      "model_id": "forecaster-lstm-v1",
-      "kind": "forecaster",
-      "version": "v1",
-      "metrics": {
-        "wape_lstm": 25.67,
-        "wape_fast_movers": 22.04,
-        "wape_baseline_ma": 26.5,
-        "wape_baseline_sn": 37.63,
-        "data_origin": "simulated"
-      },
-      "path": "D:\\University\\7th sem\\Data visualization\\Project\\RestockRadar\\backend\\models\\forecaster\\v1\\best.pt",
-      "status": "CHAMPION",
-      "trained_at": "2026-10-08T06:28:48.699044+00:00"
-    },
-    {
-      "model_id": "forecaster-lstm-v1",
-      "kind": "forecaster",
-      "version": "v1",
-      "metrics": {
-        "wape_lstm": 25.89,
-        "wape_fast_movers": 21.88,
-        "wape_baseline_ma": 26.5,
-        "wape_baseline_sn": 37.63,
-        "data_origin": "simulated"
-      },
-      "path": "D:\\University\\7th sem\\Data visualization\\Project\\RestockRadar\\backend\\models\\forecaster\\v1\\best.pt",
-      "status": "CHAMPION",
-      "trained_at": "2026-10-08T06:29:25.880606+00:00"
-    }
-  ],
-  "champion_detector": null,
-  "champion_forecaster": "forecaster-lstm-v1",
-  "updated_at": "2026-10-08T06:29:25.880606+00:00"
+  "detector": {
+    "model_id": "detector-v1",
+    "version": "v1",
+    "weights": "models/detector/v1/best.pt",
+    "checksum_sha256": "16B587DC854C5836A543D5CC5A97B8008F4DF6C66C71FB9D64D9B3EC56679955",
+    "dataset": "SKU-110K",
+    "task": "generic_product_detection",
+    "classes": ["object"],
+    "image_size": 640,
+    "data_origin": "public_dataset",
+    "registered_at": "2026-11-25T00:00:00+00:00"
+  },
+  "classifier": {
+    "model_id": "classifier-v1",
+    "version": "v1",
+    "weights": "models/classifier/v1/best.pt",
+    "checksum_sha256": "64CA9F37560F139E7234857B815EB4C373A4A746F89327FEDFC2025A511FCA54",
+    "dataset": "Anilot/MIMEX",
+    "task": "sku_crop_classification",
+    "class_map_path": "models/class_names.json",
+    "num_classes": 28,
+    "image_size": 224,
+    "data_origin": "public_dataset",
+    "registered_at": "2026-11-25T00:00:00+00:00"
+  }
 }

@@ -1,0 +1,6 @@
+path: /kaggle/input/datasets/bilalsajid202/stock-data/SKU110K_fixed
+train: images/train
+val: images/val
+names:
+  0: object
+test: images/test
